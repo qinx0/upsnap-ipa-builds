@@ -10,7 +10,7 @@ concurrency: upsnap-build
 env:
   SOURCE_REPO: felipheallef/Upsnap-ipa
   SOURCE_BRANCH: security-fixes
-  BUILD_REV: 2 # raise this to rebuild a commit that already has a release
+  BUILD_REV: 3 # raise this to rebuild a commit that already has a release
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -41,6 +41,36 @@ jobs:
           repository: ${{ env.SOURCE_REPO }}
           ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
+      - name: Let the app find its renamed App Group # SideStore adds the team ID but doesn't tell the app
+        shell: python3 {0}
+        run: |
+          path = "Shared/AppConfig.swift"
+          source = open(path, encoding="utf-8").read()
+          getter = "    static let appGroup: String = {\n"
+          anchor = "    static let keychainService"
+          assert source.count(getter) == 1 and source.count(anchor) == 1, "AppConfig.swift changed upstream"
+          source = source.replace(getter, getter + "        if let group = profileAppGroup() { return group }\n")
+          source = source.replace(anchor, '''    /// SideStore renames the App Group without telling the app. The embedded profile has the real name.
+              private static func profileAppGroup() -> String? {
+                  guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+                        let data = try? Data(contentsOf: url)
+                  else { return nil }
+                  return appGroup(inProfile: data)
+              }
+
+              static func appGroup(inProfile data: Data) -> String? {
+                  guard let start = data.range(of: Data("<?xml".utf8)),
+                        let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+                        let plist = try? PropertyListSerialization.propertyList(
+                            from: Data(data[start.lowerBound..<end.upperBound]), format: nil) as? [String: Any],
+                        let entitlements = plist["Entitlements"] as? [String: Any],
+                        let groups = entitlements["com.apple.security.application-groups"] as? [String]
+                  else { return nil }
+                  return groups.first { $0.hasPrefix(defaultAppGroup) }
+              }
+
+          ''' + anchor)
+          open(path, "w", encoding="utf-8").write(source)
       - run: zsh build_ipa.sh
       - name: Embed App Group entitlements # SideStore reads them from the signature
         run: |
