@@ -35,6 +35,8 @@ jobs:
     needs: check
     if: needs.check.outputs.new == 'true'
     runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer # the app needs the iOS 26 SDK
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,7 +73,9 @@ jobs:
 
           ''' + anchor)
           open(path, "w", encoding="utf-8").write(source)
-      - run: zsh build_ipa.sh
+      - run: |
+          zsh build_ipa.sh | tee build.log
+          grep -q "BUILD SUCCEEDED" build.log # the script itself hides compile errors
       - name: Embed App Group entitlements # SideStore reads them from the signature
         run: |
           cd build
