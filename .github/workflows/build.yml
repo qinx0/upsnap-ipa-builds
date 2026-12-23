@@ -1,18 +1,65 @@
 name: Build UpSnap IPA
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 * * * *" # hourly: GitHub can't trigger on another repo's commits
 permissions:
   contents: read
+concurrency: upsnap-build
+env:
+  SOURCE_REPO: felipheallef/Upsnap-ipa
+  SOURCE_BRANCH: security-fixes
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.find.outputs.sha }}
+      tag: ${{ steps.find.outputs.tag }}
+      new: ${{ steps.find.outputs.new }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          line=$(git ls-remote --exit-code "https://github.com/$SOURCE_REPO" "refs/heads/$SOURCE_BRANCH")
+          sha=${line:0:40}
+          tag="upsnap-${sha:0:7}"
+          if gh release view "$tag" >/dev/null 2>&1; then new=false; else new=true; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
   build:
+    needs: check
+    if: needs.check.outputs.new == 'true'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: felipheallef/Upsnap-ipa
-          ref: 35bfb6c10a9d840de3662324228ec6cc161914cb
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
       - run: zsh build_ipa.sh
       - uses: actions/upload-artifact@v4
         with:
           name: UpSnap
           path: build/UpSnap.ipa
           if-no-files-found: error
+  release: # separate job, so the downloaded code never gets write access
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: UpSnap
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          gh release create "$TAG" UpSnap.ipa --latest --title "UpSnap ${SHA:0:7}" \
+            --notes "Built from https://github.com/$SOURCE_REPO/commit/$SHA"
