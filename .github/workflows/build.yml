@@ -10,6 +10,7 @@ concurrency: upsnap-build
 env:
   SOURCE_REPO: felipheallef/Upsnap-ipa
   SOURCE_BRANCH: security-fixes
+  BUILD_REV: 2 # raise this to rebuild a commit that already has a release
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -25,7 +26,7 @@ jobs:
         run: |
           line=$(git ls-remote --exit-code "https://github.com/$SOURCE_REPO" "refs/heads/$SOURCE_BRANCH")
           sha=${line:0:40}
-          tag="upsnap-${sha:0:7}"
+          tag="upsnap-${sha:0:7}-r$BUILD_REV"
           if gh release view "$tag" >/dev/null 2>&1; then new=false; else new=true; fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -41,6 +42,19 @@ jobs:
           ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - run: zsh build_ipa.sh
+      - name: Embed App Group entitlements # SideStore reads them from the signature
+        run: |
+          cd build
+          unzip -q UpSnap.ipa
+          rm UpSnap.ipa
+          app=Payload/UpSnap.app
+          widgets=$app/PlugIns/UpSnapWidgets.appex
+          codesign -f -s - --entitlements ../Config/UpSnapWidgets.entitlements "$widgets"
+          codesign -f -s - --entitlements ../Config/UpSnap.entitlements "$app"
+          for bundle in "$widgets" "$app"; do
+            codesign -d --entitlements - --xml "$bundle" | grep -q application-groups
+          done
+          zip -qry UpSnap.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
           name: UpSnap
